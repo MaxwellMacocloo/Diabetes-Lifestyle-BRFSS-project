@@ -1,0 +1,522 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{float}
+\usepackage[table]{xcolor}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{enumitem}
+\usepackage[most]{tcolorbox}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black,citecolor=blue!50!black]{hyperref}
+\usepackage{fancyhdr}
+\usepackage{url}
+
+\definecolor{best}{RGB}{225,240,225}
+\definecolor{warn}{RGB}{252,236,222}
+\definecolor{info}{RGB}{228,238,250}
+\newtcolorbox{keybox}[1]{colback=#1,colframe=#1!60!black,boxrule=0.5pt,arc=2pt,left=6pt,right=6pt,top=4pt,bottom=4pt,breakable}
+\setlist{itemsep=2pt,topsep=4pt}
+\graphicspath{{figures/}}
+
+\pagestyle{fancy}\fancyhf{}
+\lhead{\small Lifestyle and Diabetes in U.S. Adults (BRFSS 2015)}
+\rhead{\small Project Report}
+\cfoot{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\title{\textbf{Lifestyle and Diabetes in U.S. Adults}\\[4pt]
+\large Exploratory Analysis, Risk-Factor Epidemiology and Classification Modelling\\ on the 2015 Behavioral Risk Factor Surveillance System}
+\author{Maxwell Kwesi Mac-Ocloo}
+\date{Project report \textbullet\ 21 December 2026\\[2pt]\small Analysis of notebook \texttt{ED\_FE.ipynb}}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+\noindent
+This project studies how lifestyle relates to diabetes and prediabetes among U.S. adults, using 229\,474 unique respondents to the 2015 BRFSS
+health-indicator survey. It extends the exploratory and modelling notebook \texttt{ED\_FE.ipynb} in three ways. (1) An epidemiological analysis: prevalence,
+adjusted odds ratios from nested logistic regressions, a healthy-behaviour score and population attributable fractions. (2) A complete, corrected run of the
+classification benchmark: the notebook's SVM and KNN never produced results, and its ROC-AUC was computed from class labels. (3) Analyses of what lifestyle data alone can
+predict, how the decision threshold changes recall, calibration, and the effect of duplicate removal. \textbf{Obesity is the dominant modifiable correlate} (adjusted
+odds ratio 7.6 for BMI~$\geq$~40; an estimated 37.5\% of cases attributable). \textbf{Physical activity is protective at every BMI level}, while fruit, vegetable and smoking
+items show weak associations. The best classifier, class-weighted XGBoost, reaches \textbf{ROC-AUC 0.815}. Default models with the standard 0.5 threshold miss more than
+80\% of cases, a problem that class weighting or threshold tuning resolves (recall 0.78).
+\end{abstract}
+\newpage
+\tableofcontents
+\newpage
+
+%=====================================================================
+\section{Executive Summary}
+%=====================================================================
+\begin{keybox}{best}
+\textbf{Key findings}
+\begin{enumerate}[leftmargin=1.4em]
+  \item \textbf{One respondent in seven reports diabetes or prediabetes} (15.3\% after de-duplication). Prevalence rises from 1.4\% at ages 18--24 to 23.1\% at 70--74. It is
+        2.7 times higher on the lowest incomes than the highest (26.3\% vs.\ 9.8\%), and 11.6 times higher among people in poor rather than excellent self-rated health.
+  \item \textbf{Body weight is the strongest lifestyle factor.} Prevalence climbs from 6.6\% at a normal BMI to 33.6\% at BMI~$\ge$~40. After adjusting for age, sex, income and
+        education, the odds ratio is 1.9 for overweight, and 3.3, 5.3 and 7.6 for obesity classes I--III. Obesity accounts for an estimated \textbf{37.5\%} of cases.
+  \item \textbf{Physical activity is protective} (adjusted OR 0.80), and the effect is the same in obese and non-obese adults. Prevalence is 21.2\% in the active
+        obese vs.\ 30.0\% in the inactive obese. Inactivity accounts for an estimated 8.6\% of cases.
+  \item \textbf{Diet and smoking items matter little once demographics are accounted for.} The adjusted odds ratios are fruit 0.97, vegetables 0.96 and ever-smoking 1.09.
+  \item \textbf{Healthy behaviours add up.} Adults reporting all four healthy behaviours (never smoked, active, daily fruit, daily vegetables) have 31\% lower odds than those reporting none.
+        Risk ranges from 4\% (all four behaviours, normal BMI) to 42\% (none, BMI~$\ge$~40).
+  \item \textbf{Heavy drinking appears ``protective'' (OR 0.44), but this is almost certainly reverse causation.} People diagnosed with diabetes tend to cut down on drinking.
+  \item \textbf{Prediction works when it is evaluated properly.} Logistic regression, gradient boosting and XGBoost reach ROC-AUC 0.81--0.82. The notebook's AUC of
+        about 0.56 came from computing AUC on 0/1 predictions instead of probabilities.
+  \item \textbf{The default threshold of 0.5 is the real problem.} At 0.5, models are 85\% accurate (the same as always predicting ``no diabetes'') but find only 15--17\% of
+        cases. A tuned threshold or class weighting finds 78\% of cases at 69--70\% specificity.
+  \item \textbf{Lifestyle alone gives modest prediction} (AUC 0.69). The strongest predictors are general health, BMI, age, blood pressure and cholesterol.
+\end{enumerate}
+\end{keybox}
+
+\begin{keybox}{info}
+\textbf{Recommendations.}
+(i) For prevention, weight management and physical activity are the levers with the largest population impact.
+(ii) For modelling, report ROC-AUC from probabilities and PR-AUC, pick the decision threshold for the intended use (for example, recall-oriented for screening), and use
+class weights or resampling.
+(iii) Logistic regression is within 0.01 AUC of XGBoost and directly interpretable. Use it when explaining risk factors matters.
+(iv) Reconsider dropping duplicates: the removed rows are healthy respondents who share identical coarse answers, not errors.
+\end{keybox}
+
+%=====================================================================
+\section{Project Objectives}
+%=====================================================================
+\begin{enumerate}
+  \item Describe the distribution of diabetes and prediabetes in the BRFSS 2015 sample, and how it varies with lifestyle, clinical and socio-demographic factors.
+  \item Measure the independent association of each lifestyle factor with diabetes (BMI, smoking, physical activity, fruit, vegetables, alcohol), controlling for confounders.
+  \item Estimate how much diabetes is attributable to modifiable factors.
+  \item Build and compare classifiers that identify respondents with diabetes or prediabetes, and choose an appropriate evaluation strategy for imbalanced data.
+\end{enumerate}
+
+%=====================================================================
+\section{Data}
+%=====================================================================
+\subsection{Source}
+The data are the cleaned 2015 BRFSS ``diabetes health indicators'' extract, file \path{diabetes_binary_health_indicators_BRFSS2015.csv}. The BRFSS is the CDC's
+annual telephone survey of U.S. adults. The file has 253\,680 rows, 21 predictors and a binary target, with no missing values.
+\textbf{Target:} \texttt{Diabetes\_binary} = 1 for diabetes \emph{or} prediabetes, and 0 otherwise.
+
+\begin{table}[H]
+\centering\small
+\caption{Variables grouped by role in the analysis.}
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+Group & Variables (coding)\\
+\midrule
+Lifestyle & BMI (12--98); Smoker (ever smoked 100+ cigarettes); PhysActivity (exercise in the past 30 days, excluding work); Fruits, Veggies (at least once a day);
+HvyAlcoholConsump (more than 14 drinks a week for men, more than 7 for women)\\
+Clinical history & HighBP; HighChol; CholCheck (in the past 5 years); Stroke; HeartDiseaseorAttack; DiffWalk (serious difficulty walking)\\
+Health status & GenHlth (1 = excellent to 5 = poor); MentHlth and PhysHlth (days of poor health in the past 30)\\
+Healthcare access & AnyHealthcare; NoDocbcCost (skipped a doctor visit because of cost)\\
+Demographics & Sex (1 = male); Age (13 five-year groups, 18--24 to 80+); Education (1--6); Income (1--8, $<$\$10k to \$75k+)\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Cleaning}
+Following the notebook, the data were converted to integers and \textbf{24\,206 exact duplicate rows (9.5\%)} were removed, leaving \textbf{229\,474 respondents
+(35\,097 cases, 15.3\%)}.
+
+\begin{keybox}{warn}
+\textbf{Caution about duplicate removal.} The removed rows are not a random subset. Only 1.0\% of them are cases, compared with 15.3\% of the rows kept, and they share an ``ideal'' profile:
+mean BMI 25.5 vs.\ 28.7, general health 1.65 vs.\ 2.60, high blood pressure 18.9\% vs.\ 45.4\%, and 97.9\% physically active vs.\ 73.3\%. With 21 coarse survey
+items, different healthy people often give identical answers, so these rows are probably not data errors. Dropping them raises prevalence from 13.9\% to 15.3\%
+and slightly changes the estimates. Section~\ref{sec:sens} shows that the conclusions do not depend on this choice.
+\end{keybox}
+
+%=====================================================================
+\section{Exploratory Data Analysis}
+%=====================================================================
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{e1_overview.pdf}
+\caption{(a) Outcome balance: 84.7\% without and 15.3\% with diabetes or prediabetes. (b) BMI is shifted upward among cases (mean 32.0 vs.\ 28.1). (c) Prevalence rises with age to a peak at 70--74.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{e5_gradients.pdf}
+\caption{Socio-economic and health-status gradients. Prevalence falls with income (from 26.3\% to 9.8\%) and education (from 29.3\% to 11.6\%), and rises with poorer self-rated health (from 3.3\% to 37.9\%).}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\caption{Prevalence of diabetes or prediabetes by each binary factor, with crude odds ratios (all $\chi^2$ $p<0.001$).}
+\label{tab:crude}
+\resizebox{\linewidth}{!}{\begin{tabular}{llrrrr}
+\toprule
+Group & Factor & \% with factor & Prev.\ with & Prev.\ without & Crude OR (95\% CI)\\
+\midrule
+\multirow{5}{*}{Lifestyle} & Ever smoked & 46.6 & 17.1\% & 13.8\% & 1.29 (1.26--1.32)\\
+ & Physically active & 73.3 & 13.1\% & 21.3\% & 0.56 (0.55--0.57)\\
+ & Fruit daily & 61.3 & 14.6\% & 16.4\% & 0.87 (0.85--0.89)\\
+ & Vegetables daily & 79.5 & 14.5\% & 18.3\% & 0.76 (0.74--0.78)\\
+ & Heavy alcohol use & 6.1 & 6.0\% & 15.9\% & 0.34 (0.31--0.36)\\
+\midrule
+\multirow{6}{*}{Clinical} & High blood pressure & 45.4 & 25.3\% & 6.9\% & 4.55 (4.43--4.67)\\
+ & High cholesterol & 44.2 & 23.2\% & 9.1\% & 3.03 (2.96--3.11)\\
+ & Cholesterol check (5 y) & 96.0 & 15.8\% & 2.6\% & 7.07 (6.22--8.04)\\
+ & Prior stroke & 4.5 & 31.8\% & 14.5\% & 2.74 (2.63--2.86)\\
+ & CHD / MI & 10.3 & 33.1\% & 13.2\% & 3.25 (3.15--3.35)\\
+ & Difficulty walking & 18.6 & 30.8\% & 11.8\% & 3.33 (3.25--3.42)\\
+\midrule
+\multirow{3}{*}{Access / demog.} & Any health coverage & 94.6 & 15.5\% & 11.5\% & 1.42 (1.34--1.50)\\
+ & Skipped doctor (cost) & 9.3 & 17.6\% & 15.1\% & 1.20 (1.16--1.25)\\
+ & Male & 43.9 & 16.6\% & 14.3\% & 1.20 (1.17--1.23)\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\noindent Clinical conditions show the strongest crude associations: hypertension (OR 4.5), coronary disease, difficulty walking and high cholesterol (3.0--3.3).
+The very high OR for a recent cholesterol check (7.1) reflects contact with the healthcare system, and therefore the chance of being diagnosed, rather than a cause.
+
+%=====================================================================
+\section{Lifestyle and Diabetes}
+%=====================================================================
+\subsection{Crude patterns}
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{e2_lifestyle_prev.pdf}
+\caption{(a) Prevalence among respondents who did or did not report each behaviour. (b) Prevalence by BMI category.}
+\end{figure}
+
+\subsection{Adjusted odds ratios}
+Three nested logistic regressions separate the direct associations from confounding and mediation:
+\textbf{M0} lifestyle only; \textbf{M1} + sex, age, income and education (as categorical indicators); \textbf{M2} + clinical history, general health, poor-health days and healthcare access.
+
+\begin{table}[H]
+\centering\small
+\caption{Odds ratios (95\% CI) for lifestyle factors. Reference BMI category: 18.5--24.9 kg/m$^2$.}
+\label{tab:aor}
+\begin{tabular}{lccc}
+\toprule
+Factor & M0: lifestyle only & M1: + demographics & M2: + clinical\\
+\midrule
+BMI $<$18.5 & 0.77 (0.65--0.90) & 0.71 (0.61--0.84) & 0.65 (0.55--0.77)\\
+BMI 25--29.9 & 2.00 (1.93--2.08) & 1.90 (1.82--1.97) & 1.65 (1.58--1.72)\\
+BMI 30--34.9 & 3.35 (3.22--3.48) & 3.32 (3.19--3.46) & 2.50 (2.39--2.61)\\
+BMI 35--39.9 & 4.94 (4.73--5.17) & 5.27 (5.02--5.52) & 3.49 (3.32--3.67)\\
+\rowcolor{best} BMI $\geq$40 & 6.37 (6.07--6.69) & \textbf{7.58 (7.20--7.98)} & 4.49 (4.25--4.74)\\
+Ever smoked & 1.33 (1.30--1.36) & 1.09 (1.06--1.11) & 0.95 (0.93--0.98)\\
+\rowcolor{best} Physically active & 0.67 (0.66--0.69) & \textbf{0.80 (0.78--0.82)} & 0.97 (0.94--1.00)\\
+Fruit daily & 1.03 (1.00--1.05) & 0.97 (0.95--1.00) & 1.00 (0.97--1.03)\\
+Vegetables daily & 0.86 (0.83--0.88) & 0.96 (0.93--0.99) & 0.99 (0.96--1.02)\\
+Heavy alcohol use & 0.37 (0.34--0.40) & 0.44 (0.41--0.47) & 0.45 (0.42--0.49)\\
+\midrule
+McFadden pseudo-$R^2$ & 0.067 & 0.131 & 0.202\\
+AIC & 183\,138 & 170\,588 & 156\,829\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.62\linewidth]{e3_forest.pdf}
+\caption{Odds ratios across the three models (log scale).}
+\end{figure}
+
+\noindent\textbf{Reading the table.}
+\begin{itemize}
+  \item \textbf{BMI:} a clear dose-response that becomes \emph{steeper} after demographic adjustment (6.4 $\rightarrow$ 7.6 for BMI~$\ge$~40). Younger obese
+        adults would otherwise dilute the effect.
+  \item \textbf{Physical activity:} part of its crude effect (0.67) is explained by age and socio-economic status (0.80 in M1). Most of the rest runs through
+        health status (0.97 in M2). Because hypertension and poor general health are plausible \emph{consequences} of inactivity, M1 is the better estimate of the total effect.
+  \item \textbf{Smoking:} the crude excess risk (1.33) is mostly confounded by age and income (1.09 in M1).
+  \item \textbf{Fruit and vegetables:} only a marginal benefit after adjustment. Yes/no ``at least once a day'' items are too crude to capture diet quality.
+  \item \textbf{Heavy alcohol use:} consistently inverse (0.44). In cross-sectional data this most likely reflects reverse causation, since people with diabetes are advised
+        to cut down and the chronically ill drink less. It should not be read as protective.
+\end{itemize}
+
+\subsection{Combined behaviours, obesity and interaction}
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{e4_score.pdf}
+\caption{(a) Prevalence by healthy-behaviour score (count of: never smoked, physically active, daily fruit, daily vegetables). (b) Prevalence (\%) by score and BMI category.}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\caption{Healthy-behaviour score: prevalence and odds ratios vs.\ score 0.}
+\begin{tabular}{crrcc}
+\toprule
+Score & $n$ & Prevalence & OR, adj.\ demographics & OR, adj.\ demographics + BMI\\
+\midrule
+0 & 6\,676 & 22.4\% & 1 (ref.) & 1 (ref.)\\
+1 & 26\,381 & 20.7\% & 1.02 (0.95--1.09) & 0.99 (0.93--1.06)\\
+2 & 57\,426 & 17.6\% & 0.94 (0.88--1.00) & 0.94 (0.88--1.01)\\
+3 & 83\,468 & 14.2\% & 0.80 (0.75--0.86) & 0.85 (0.80--0.91)\\
+4 & 55\,523 & 11.1\% & \textbf{0.69 (0.64--0.73)} & \textbf{0.76 (0.71--0.81)}\\
+\midrule
+\multicolumn{3}{l}{Per additional healthy behaviour} & -- & 0.92 (0.91--0.93)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent\textbf{Activity $\times$ obesity.} Prevalence by obesity status (BMI~$\geq$~30) and activity was 13.8\% (non-obese, inactive), 9.0\% (non-obese, active), 30.0\%
+(obese, inactive) and 21.2\% (obese, active). In an adjusted model, obesity (OR 2.83) and activity (OR 0.77) act independently. The interaction OR is 0.99 (0.94--1.04;
+$p=0.71$), so activity lowers the odds by the same proportion whether or not a person is obese.
+
+\subsection{Population attributable fractions}
+\begin{table}[H]
+\centering\small
+\caption{Population attributable fractions (Miettinen's formula), using odds ratios adjusted for demographics and the other behaviours.}
+\begin{tabular}{lcccc}
+\toprule
+Exposure & Adjusted OR (95\% CI) & \% of cases exposed & PAF\\
+\midrule
+\rowcolor{best} Obesity (BMI $\ge$ 30) & 2.81 (2.74--2.88) & 58.3\% & \textbf{37.5\%}\\
+Physical inactivity & 1.30 (1.27--1.34) & 37.1\% & 8.6\%\\
+Ever smoked & 1.07 (1.04--1.09) & 51.9\% & 3.2\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+\noindent If these associations were causal, eliminating obesity would prevent an estimated 37.5\% of the diabetes and prediabetes in this sample. This is by far the largest modifiable share.
+
+%=====================================================================
+\section{Classification Modelling}
+%=====================================================================
+\subsection{Pipeline}
+The pipeline matches the notebook:
+\begin{itemize}
+  \item 21 features (3 numerical, 14 binary, 4 ordinal);
+  \item a 75/25 split with \texttt{random\_state=42}, giving 172\,105 training and 57\,369 test respondents (test prevalence 15.4\%);
+  \item \texttt{StandardScaler} on BMI, MentHlth and PhysHlth, with the binary and ordinal codes passed through unchanged.
+\end{itemize}
+The notebook's seven models were re-run, with two exceptions:
+\begin{itemize}
+  \item \textbf{Logistic regression:} \texttt{max\_iter} was raised from 100 to 2000 to fix a convergence warning.
+  \item \textbf{SVM:} an exact RBF SVM scales quadratically with the number of rows and does not finish on 172k training rows (the notebook's run never printed SVM or
+        KNN results), so it was trained on a random 30\,000-row subsample.
+\end{itemize}
+Two models were added: class-weighted logistic regression and a tuned, class-weighted XGBoost (400 trees, learning rate 0.05, depth 5, \texttt{scale\_pos\_weight}~$=5.5$).
+
+\subsection{Results}
+\begin{table}[H]
+\centering\footnotesize
+\caption{Test-set performance. ``AUC (labels)'' reproduces the notebook's calculation, which applied \texttt{roc\_auc\_score} to 0/1 predictions. ``ROC-AUC'' uses predicted probabilities. Best values in bold.}
+\label{tab:models}
+\setlength{\tabcolsep}{3.8pt}
+\resizebox{\linewidth}{!}{\begin{tabular}{lcccccccccc}
+\toprule
+Model & Acc. & Prec. & Recall & F1 & F1 (wtd) & Bal.\ acc. & AUC (labels) & \textbf{ROC-AUC} & \textbf{PR-AUC} & Brier\\
+\midrule
+Logistic Regression & 0.849 & 0.534 & 0.147 & 0.231 & 0.811 & 0.562 & 0.562 & 0.807 & 0.404 & 0.109\\
+Decision Tree & 0.772 & 0.285 & 0.320 & 0.302 & 0.777 & 0.587 & 0.587 & 0.587 & 0.196 & 0.229\\
+Random Forest & 0.842 & 0.464 & 0.167 & 0.246 & 0.810 & 0.566 & 0.566 & 0.774 & 0.352 & 0.116\\
+Gradient Boosting & \textbf{0.852} & 0.562 & 0.160 & 0.249 & 0.815 & 0.569 & 0.569 & 0.814 & 0.430 & \textbf{0.107}\\
+XGBoost & 0.851 & 0.546 & 0.168 & 0.257 & \textbf{0.816} & 0.571 & 0.571 & 0.810 & 0.418 & 0.108\\
+KNN & 0.831 & 0.400 & 0.202 & 0.269 & 0.807 & 0.574 & 0.574 & 0.703 & 0.280 & 0.129\\
+SVM (30k subsample) & 0.846 & \textbf{1.000} & 0.000 & 0.001 & 0.776 & 0.500 & 0.500 & 0.725 & 0.370 & --\\
+LR (class-weighted) & 0.718 & 0.322 & 0.750 & 0.450 & 0.755 & 0.732 & 0.732 & 0.807 & 0.403 & 0.183\\
+\rowcolor{best} XGBoost (tuned, weighted) & 0.713 & 0.321 & \textbf{0.777} & \textbf{0.454} & 0.751 & \textbf{0.739} & \textbf{0.739} & \textbf{0.815} & \textbf{0.433} & 0.180\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{Over-fitting check: ROC-AUC on a 20k training subsample vs.\ the test set.}
+\begin{tabular}{lccc}
+\toprule
+Model & Train ROC-AUC & Test ROC-AUC & Gap\\
+\midrule
+Decision Tree & 1.000 & 0.587 & 0.413\\
+Random Forest & 1.000 & 0.774 & 0.226\\
+KNN & 0.897 & 0.703 & 0.194\\
+XGBoost (default) & 0.851 & 0.810 & 0.041\\
+XGBoost (tuned, weighted) & 0.835 & 0.815 & 0.020\\
+Gradient Boosting & 0.822 & 0.814 & 0.008\\
+Logistic Regression & 0.811 & 0.807 & 0.004\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{m1_roc_pr.pdf}
+\caption{ROC curves (a) and precision--recall curves (b). The dashed line in (b) marks the prevalence, which is the precision of random guessing.}
+\end{figure}
+
+\noindent\textbf{Interpretation.}
+\begin{itemize}
+  \item Ranked by ROC-AUC, the best models are tuned XGBoost (0.815, 95\% CI 0.811--0.819), gradient boosting (0.814) and logistic regression (0.807). 5-fold CV agrees
+        (XGBoost $0.817\pm0.002$; LR $0.807\pm0.002$). The differences between these three are small. LR is the most interpretable and the best calibrated.
+  \item \textbf{Accuracy is not informative here.} Predicting ``no diabetes'' for everyone scores 84.6\%. Every unweighted model lands at 84--85\%.
+  \item \textbf{Fully grown decision trees and random forests over-fit}, with training AUC 1.000. The random forest still ranks reasonably, but its probabilities are poor.
+\end{itemize}
+
+\subsection{Decision thresholds}
+\begin{table}[H]
+\centering\small
+\caption{Test-set operating points. The max-F1 and Youden thresholds were chosen on a validation split of the training data, never on the test set.}
+\label{tab:thr}
+\resizebox{\linewidth}{!}{\begin{tabular}{llcccccc}
+\toprule
+Model & Threshold rule & Threshold & Precision & Recall & Specificity & F1 & Bal.\ acc.\\
+\midrule
+Logistic Regression & default & 0.50 & 0.534 & 0.148 & 0.977 & 0.231 & 0.562\\
+ & max F1 & 0.21 & 0.367 & 0.625 & 0.804 & 0.462 & 0.715\\
+ & Youden & 0.14 & 0.310 & 0.787 & 0.682 & 0.445 & 0.734\\
+\midrule
+Gradient Boosting & default & 0.50 & 0.562 & 0.161 & 0.977 & 0.251 & 0.569\\
+ & max F1 & 0.24 & 0.392 & 0.586 & 0.835 & 0.470 & 0.711\\
+ & Youden & 0.16 & 0.327 & 0.753 & 0.719 & 0.456 & \textbf{0.736}\\
+\midrule
+XGBoost & default & 0.50 & 0.542 & 0.172 & 0.974 & 0.262 & 0.573\\
+ & max F1 & 0.23 & 0.381 & 0.614 & 0.819 & 0.470 & 0.716\\
+ & Youden & 0.14 & 0.312 & 0.783 & 0.686 & 0.446 & 0.734\\
+\midrule
+XGBoost (tuned, weighted) & default & 0.50 & 0.321 & 0.771 & 0.704 & 0.454 & 0.738\\
+ & max F1 & 0.64 & 0.395 & 0.594 & 0.835 & \textbf{0.474} & 0.714\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\noindent For a screening tool, missing a case is costlier than a false alarm, so a recall-oriented threshold is appropriate. At the Youden threshold, XGBoost
+finds 78\% of cases while flagging about 39\% of respondents, roughly three people flagged for every case found.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{m3_calibration_threshold.pdf}
+\caption{(a) Calibration: unweighted models are well calibrated, while class weighting inflates the predicted probabilities, so weighted models need recalibration (e.g.\ Platt or isotonic) before their outputs are read as risks. (b) How precision, recall and F1 change with the threshold.}
+\end{figure}
+
+\subsection{How much does lifestyle alone predict?}
+\begin{table}[H]
+\centering\small
+\caption{Test ROC-AUC (95\% bootstrap CI) and PR-AUC by feature group.}
+\resizebox{\linewidth}{!}{\begin{tabular}{lcccc}
+\toprule
+& \multicolumn{2}{c}{Logistic regression} & \multicolumn{2}{c}{XGBoost (tuned, weighted)}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Feature set & ROC-AUC & PR-AUC & ROC-AUC & PR-AUC\\
+\midrule
+Lifestyle only (6) & 0.688 (0.682--0.694) & 0.272 & 0.690 (0.684--0.697) & 0.280\\
+Lifestyle + demographics (10) & 0.749 (0.744--0.754) & 0.323 & 0.760 (0.755--0.764) & 0.352\\
+Demographics + clinical, no lifestyle (15) & 0.789 (0.785--0.793) & 0.370 & 0.797 (0.793--0.801) & 0.392\\
+All 21 features & \textbf{0.807} (0.803--0.811) & \textbf{0.404} & \textbf{0.815} (0.811--0.819) & \textbf{0.433}\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{m2_featuresets_importance.pdf}
+\caption{(a) Discrimination by feature group. (b) Permutation importance in the tuned XGBoost model (drop in test AUC when a feature is shuffled; green = lifestyle).}
+\end{figure}
+
+\noindent Lifestyle information on its own gives moderate discrimination (AUC 0.69). On top of demographics and clinical history it adds 0.018 AUC. In the full model,
+general health (0.048), BMI (0.038) and age (0.036) dominate, followed by high blood pressure (0.018) and high cholesterol (0.014). Physical activity, smoking, fruit and vegetables
+each contribute less than 0.001. That does not mean they are unrelated to diabetes (Section 5). Their information is already contained in BMI and health status.
+
+%=====================================================================
+\section{Review of the Original Notebook}
+%=====================================================================
+\begin{table}[H]
+\centering\small
+\caption{Issues found in \texttt{ED\_FE.ipynb} and how this analysis addresses them.}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{4.3cm}X}
+\toprule
+Issue & Effect and fix\\
+\midrule
+ROC-AUC computed from hard predictions (\texttt{roc\_auc\_score(y, y\_pred)}) & Reported AUC of about 0.56--0.57 instead of 0.81. Fix: use \texttt{predict\_proba(X)[:,1]}.\\
+Default threshold of 0.5 on 15\% prevalence & Recall of 15--17\% while accuracy looks high. Fix: class weights, tuned thresholds and PR-AUC.\\
+Weighted F1 reported as the main F1 & Dominated by the majority class (0.81 even when 85\% of cases are missed). Fix: report F1 for the positive class and balanced accuracy.\\
+SVM and KNN results missing & The exact RBF SVM does not finish on 172k rows. Fix: subsample, or use \texttt{LinearSVC} or kernel approximation. KNN is now reported.\\
+Logistic regression \texttt{ConvergenceWarning} & Fix: \texttt{max\_iter=2000}.\\
+Cell 34 raises \texttt{TypeError: 'DataFrame' object is not callable} & A variable has shadowed a function name; the second loop also maps \texttt{df} instead of \texttt{df\_clean}. Fix: remove the duplicated loop and restart the kernel.\\
+Unseeded tree models & Results change between runs. Fix: \texttt{random\_state=42}.\\
+Fully grown DT/RF over-fit & Training AUC 1.000. Fix: limit \texttt{max\_depth} or \texttt{min\_samples\_leaf}.\\
+Duplicate removal & Removes healthy respondents and biases prevalence (Section 3.2). Consider keeping them, or justify the choice.\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+%=====================================================================
+\section{Sensitivity Analyses}\label{sec:sens}
+%=====================================================================
+\begin{table}[H]
+\centering\small
+\caption{Key estimates with duplicates removed (main analysis) and with duplicates kept.}
+\begin{tabular}{lcc}
+\toprule
+Quantity & Duplicates removed & Duplicates kept\\
+\midrule
+$n$ / prevalence & 229\,474 / 15.3\% & 253\,680 / 13.9\%\\
+OR, BMI $\geq$ 40 (M1) & 7.58 & 8.33\\
+OR, physical activity (M1) & 0.80 & 0.77\\
+OR, ever smoked (M1) & 1.09 & 1.12\\
+OR, heavy alcohol use (M1) & 0.44 & 0.47\\
+Test ROC-AUC, logistic regression & 0.807 & 0.825\\
+Test ROC-AUC, XGBoost (tuned, weighted) & 0.815 & 0.833\\
+\bottomrule
+\end{tabular}
+\end{table}
+\noindent Keeping the duplicates strengthens the associations slightly and raises AUC, because the duplicates are easy, healthy negatives. The conclusions are unchanged, and
+the main analysis is the conservative one.
+
+%=====================================================================
+\section{Limitations}
+%=====================================================================
+\begin{itemize}
+  \item \textbf{Cross-sectional design:} the associations are not causal, and reverse causation is likely for alcohol and possibly for diet and activity.
+  \item \textbf{Self-reported data:} BMI comes from reported height and weight, and undiagnosed diabetes is counted as ``no diabetes''.
+  \item \textbf{No survey weights} in the extract, so the prevalences describe the sample, not the U.S. population.
+  \item \textbf{Combined outcome:} prediabetes and diabetes are combined, and the three-class file (\texttt{diabetes\_012\_\ldots}) could separate them.
+  \item \textbf{Crude lifestyle items:} they are yes/no questions with no measure of quantity or quality.
+  \item \textbf{Light tuning:} only light hyper-parameter tuning was done, and the SVM was trained on a subsample.
+\end{itemize}
+
+%=====================================================================
+\section{Conclusions and Next Steps}
+%=====================================================================
+Obesity is the dominant modifiable correlate of diabetes and prediabetes in U.S. adults, accounting for an estimated 37.5\% of cases. Physical activity is associated with
+lower risk at every body weight, and several healthy behaviours together add further benefit. For prediction, a simple logistic regression on 21 survey items reaches an AUC
+of 0.81. A tuned XGBoost improves this only marginally, to 0.815, and good screening performance depends far more on choosing the threshold than on the algorithm.
+
+\paragraph{Suggested next steps.}
+\begin{enumerate}
+  \item Repeat the analysis on the three-class file to separate prediabetes from diabetes (multinomial models).
+  \item Use the full BRFSS with survey weights to obtain nationally representative estimates.
+  \item Recalibrate the weighted models (isotonic or Platt), and present risk as probabilities.
+  \item Explain individual predictions with SHAP values, and check fairness across sex, age and income groups.
+  \item Fix the notebook issues listed in Section 7 so that it runs end to end.
+\end{enumerate}
+
+\appendix
+\section{Adjusted Odds Ratios for Clinical Variables (Model M2)}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lc@{\hskip 2em}lc}
+\toprule
+Variable & OR (95\% CI) & Variable & OR (95\% CI)\\
+\midrule
+High blood pressure & 1.95 (1.89--2.00) & General health: very good & 1.87 (1.75--1.99)\\
+High cholesterol & 1.67 (1.63--1.72) & General health: good & 3.45 (3.24--3.68)\\
+Cholesterol check & 3.50 (3.06--4.00) & General health: fair & 5.40 (5.03--5.78)\\
+Prior stroke & 1.18 (1.12--1.24) & General health: poor & 6.69 (6.15--7.26)\\
+CHD / MI & 1.27 (1.23--1.32) & Poor mental-health days (per 10) & 0.97 (0.95--0.98)\\
+Difficulty walking & 1.14 (1.11--1.18) & Poor physical-health days (per 10) & 0.96 (0.95--0.98)\\
+Any health coverage & 1.09 (1.02--1.16) & Skipped doctor (cost) & 1.00 (0.95--1.04)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Reproducibility}
+\begin{itemize}
+  \item \texttt{common.py}: data loading, feature groups and plotting style.
+  \item \texttt{epidemiology.py}: descriptive statistics, logistic regressions, behaviour score, interaction, PAF and the duplicates sensitivity analysis. Outputs go to \texttt{results\_epi.json}.
+  \item \texttt{modeling.py}: classifiers, thresholds, bootstrap CIs, feature sets, permutation importance, CV and the duplicates sensitivity analysis. Outputs go to \texttt{results\_ml.json}. It takes about 10 minutes.
+  \item Software: Python, pandas~3.1, scikit-learn~1.9.1, statsmodels~0.15, XGBoost~3.5. Seeds: split 42, models 42, bootstrap 0.
+\end{itemize}
+
+\end{document}

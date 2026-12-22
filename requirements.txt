@@ -1,0 +1,12 @@
+# Tested with Python 3.15 and the versions in the comments.
+numpy>=1.26         # tested 2.5.4
+pandas>=2.2         # tested 3.1.0
+scikit-learn>=1.5   # tested 1.9.1
+scipy>=1.11         # tested 1.18.1
+statsmodels>=0.14   # tested 0.15.0
+xgboost>=2.0        # tested 3.5.0
+matplotlib>=3.8     # tested 3.11.2
+seaborn>=0.13       # tested 0.13.2
+
+# Running the notebook
+jupyter
